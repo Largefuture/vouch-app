@@ -1,7 +1,7 @@
 /* Vouch service worker — network-first app shell: always fresh when online,
    fully offline-capable from cache. Bump CACHE on any shell change to purge old assets.
    Scoped: only touches caches named "vouch-*" (GitHub project sites can share an origin). */
-const CACHE = "vouch-v7";
+const CACHE = "vouch-v8";
 const ASSETS = ["./", "index.html", "styles.css", "qrcode.js", "trust.js", "api.js", "data.js", "app.js", "manifest.json",
   "icon.svg", "icon-192.png", "icon-512.png", "icon-512-maskable.png", "apple-touch-icon.png"];
 const SCOPE = self.registration ? self.registration.scope : "./";

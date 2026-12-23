@@ -25,12 +25,15 @@
   function token(){ try{ return localStorage.getItem("vouch_token")||""; }catch(e){ return ""; } }
   function setToken(t){ try{ if(t) localStorage.setItem("vouch_token",t); else localStorage.removeItem("vouch_token"); }catch(e){} }
 
-  const TIMEOUT_MS = 15000;
-  // opts.auth=false → PUBLIC request: the bearer token is never attached (health, public records…).
-  async function call(method, path, body, opts){
-    opts = opts || {};
+  // The API host may be ASLEEP (free hosting stops it when idle) and take up to a minute to answer
+  // the first request. One attempt therefore waits 25 s, and calls marked `patient` keep trying for
+  // up to ~80 s — only for requests that are safe to repeat (reads, and writes carrying an
+  // Idempotency-Key or that the server treats as an upsert).
+  const TIMEOUT_MS = 25000, PATIENT_MS = 80000;
+  const sleep = ms => new Promise(r=>setTimeout(r,ms));
+  async function once(method, path, body, opts){
     const ctl = typeof AbortController!=="undefined" ? new AbortController() : null;
-    const timer = ctl ? setTimeout(()=>ctl.abort(), TIMEOUT_MS) : null;
+    const timer = ctl ? setTimeout(()=>ctl.abort(), opts.timeout||TIMEOUT_MS) : null;
     try{
       const h = {};
       if(body!==undefined) h["Content-Type"]="application/json";
@@ -43,30 +46,53 @@
     }catch(e){ return { ok:false, offline:true, timeout: !!(e&&e.name==="AbortError"), error:String(e) }; }
     finally{ if(timer) clearTimeout(timer); }
   }
+  // worth another try: no answer at all, the host still starting (5xx), or our own earlier attempt
+  // still being processed (409 "in flight" on an idempotent write)
+  const transient = r => !!r && !r.ok && (r.offline || r.status>=500 || (r.status===409 && /in flight|please retry/.test(r.detail||"")));
+  // opts.auth=false → PUBLIC request: the bearer token is never attached (health, public records…).
+  async function call(method, path, body, opts){
+    opts = opts || {};
+    if(!opts.patient) return once(method, path, body, opts);
+    const until = Date.now() + (opts.patientMs||PATIENT_MS);
+    let r, n=0;
+    for(;;){
+      r = await once(method, path, body, opts); n++;
+      if(!transient(r) || Date.now() >= until) break;
+      if(opts.onWait) try{ opts.onWait(n); }catch(e){}
+      await sleep(Math.min(2500, Math.max(0, until-Date.now())));
+    }
+    if(r) r.attempts = n;
+    return r;
+  }
 
   const api = {
     base, token, setToken,
     setBase(u){ if(!DEV) return; try{ localStorage.setItem("vouch_api", u==null?"":u); }catch(e){} },   // dev only
     qrUrl(h){ return base()+"/api/qr/"+encodeURIComponent(h)+".svg"; },
     health:       ()      => call("GET",  "/api/health", undefined, {auth:false}),
+    // wake(): same call, but keeps knocking until a sleeping host answers
+    wake:         ()      => call("GET",  "/api/health", undefined, {auth:false, patient:true}),
     ready:        ()      => call("GET",  "/api/ready",  undefined, {auth:false}),
     // auth
-    authDevice:   ()      => call("POST", "/api/auth/device"),
+    authDevice:   ()      => call("POST", "/api/auth/device", undefined, {patient:true}),
+    recoveryKey:  ()      => call("POST", "/api/auth/recovery-key"),
+    recover:      (key)   => call("POST", "/api/auth/recover", { key }, {patient:true}),
     authRequest:  (email) => call("POST", "/api/auth/request", { email }),
     authVerify:   (email,code) => call("POST", "/api/auth/verify", { email, code }),
     me:           ()      => call("GET",  "/api/auth/me"),
     signout:      ()      => call("POST", "/api/auth/signout"),
     // data (scoped to the token)
-    sync:         (state) => call("POST", "/api/sync", { workers:Object.values(state.workers||{}), interactions:state.interactions||[] }),
+    sync:         (state) => call("POST", "/api/sync", { workers:Object.values(state.workers||{}), interactions:state.interactions||[] }, {patient:true}),
     pull:         ()      => call("GET",  "/api/state"),
     deleteWorker: (h)     => call("DELETE","/api/workers/"+encodeURIComponent(h)),
     deleteAccount:()      => call("DELETE","/api/account"),
     // public
-    record:       (h)     => call("GET",  "/api/workers/"+encodeURIComponent(h)+"/record", undefined, {auth:false}),
+    record:       (h,onWait) => call("GET",  "/api/workers/"+encodeURIComponent(h)+"/record", undefined, {auth:false, patient:true, onWait}),
     leaderboard:  ()      => call("GET",  "/api/employer/leaderboard"),
     businessDigest:(venue)=> call("GET",  "/api/business/digest?venue="+encodeURIComponent(venue||""), undefined, {auth:false}),
     pilotRequest: (body)  => call("POST", "/api/business/pilot", body),
-    feedback:     (h,body,key)=> call("POST", "/api/workers/"+encodeURIComponent(h)+"/feedback", body, {auth:false, idempotencyKey:key}),
+    feedback:     (h,body,key,onWait)=> call("POST", "/api/workers/"+encodeURIComponent(h)+"/feedback", body, {auth:false, idempotencyKey:key, patient:!!key, onWait}),
+    support:      (body)  => call("POST", "/api/support", body, {auth:false}),
     attestation:  (h,body)=> call("POST", "/api/workers/"+encodeURIComponent(h)+"/attestation", body, {auth:false}),
     // moderation & consent (OPS-02)
     withdraw:     (iid,token)=> call("POST", "/api/interactions/"+encodeURIComponent(iid)+"/withdraw", { token }, {auth:false}),

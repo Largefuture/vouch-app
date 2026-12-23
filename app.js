@@ -229,18 +229,63 @@ function vLanding(){
       <p class="muted" style="font-size:13.5px;margin:0">Each vouch records exactly what was checked — phone, location, receipt or POS — and an integrity penalty discounts records dominated by one source or left in bursts. It reduces gaming; it does not claim to detect or remove every fake.</p>
       <button class="btn btn-ghost btn-sm" style="width:auto;margin:2px auto 0" data-act="goto" data-h="#/how">See the safeguards →</button>
     </div>
-    <p class="center muted mt" style="font-size:12px">Demo world loaded — explore <b>Maria</b>, <b>Renée</b> or <b>Devon</b>.</p>
+    <p class="center muted mt" style="font-size:12px">${mine()?`<a class="plain" data-act="goto" data-h="#/worker">← Back to my record</a> · `:`<a class="plain" data-act="goto" data-h="#/signin">Open my existing record</a> · `}<a class="plain" data-act="goto" data-h="#/contact">Contact</a> · <a class="plain" data-act="goto" data-h="#/privacy">Privacy</a> · <a class="plain" data-act="goto" data-h="#/terms">Terms</a></p>
   </div>`;
   hydrateCarousels();
 }
 
 const _pulledAt={};
+// --- whose record is this phone's? Demo profiles are samples; they never become "mine". ---
+let _lastOwn=null;
+function mine(){ const all=store.allWorkers().filter(w=>!w.demo); return all.find(w=>w.handle===_lastOwn)||all[0]||null; }
+const isLive = w => !!(w && (w.demo || w.syncedTo));          // live = the SERVER accepted it, not "we tried"
+const publishing={};
+function publishNow(handle){
+  if(!handle || publishing[handle]) return publishing[handle];
+  const again=()=>{ if(/^#\/(share|worker|settings)/.test(location.hash||"")) route(); };
+  publishing[handle]=store.sync.publish(handle).then(()=>{ delete publishing[handle];
+      const ok=isLive(store.worker(handle));
+      toast(ok?"Published — customers can now vouch for you ✓":(store.sync.status().lastError||"Not published yet — Vouch didn't answer. Tap Publish again."));
+      again(); return ok; });
+  setTimeout(again,0);
+  return publishing[handle];
+}
+function publishCard(w){
+  const s=store.sync.status(), busy=!!publishing[w.handle];
+  return `<div class="card pad-lg center stack" id="publish-card">
+      <div class="confetti">${busy?'⏳':'📡'}</div>
+      <h2 class="serif">${busy?'Publishing your record…':'One step left: publish'}</h2>
+      ${busy?`<p class="muted" aria-live="polite"><span class="spin"></span> Waking Vouch up — the first time can take up to a minute. Keep this open.</p>`
+        :`<p class="muted">Your QR code works once your record is published. Until then customers who scan it would see “not found”.</p>
+          ${s.lastError?`<div class="inline-err" role="alert">${esc(s.lastError)}</div>`:''}
+          <button class="btn btn-primary" data-act="publish">Publish — get my QR</button>
+          <p class="muted" style="font-size:12px">Publishing stores your name, role and the vouches you receive on Vouch's server and shows them on your public page. You can delete it anytime.</p>`}
+    </div>`;
+}
+// While a worker has their QR or record open, new vouches appear on their own.
+let _liveTimer=null;
+function stopLive(){ if(_liveTimer){ clearInterval(_liveTimer); _liveTimer=null; } }
+function watchLive(rerender){
+  stopLive();
+  const w=store.current(); if(!w || w.demo || !isLive(w)) return;
+  const count=()=>store.interactionsFor(w.handle).length;
+  _liveTimer=setInterval(()=>{
+    if(document.hidden) return;
+    const before=count();
+    store.sync.pullMerge().then(ch=>{ if(!_liveTimer) return; const n=count()-before;
+      if(n>0){ toast(n===1?"New vouch received 💚":n+" new vouches received 💚"); }
+      if(ch) rerender(); });
+  }, 15000);
+}
 function vWorker(){
   const w=store.current(); if(!w){ vLanding(); return; }
-  if(!w.demo && store.sync.status().signedIn && store.sync.status().enabled && Date.now()-(_pulledAt[w.handle]||0)>30000){
+  if(!w.demo && isLive(w) && store.sync.status().signedIn && Date.now()-(_pulledAt[w.handle]||0)>10000){
     _pulledAt[w.handle]=Date.now();
     store.sync.pullMerge().then(ch=>{ if(ch && store.current()&&store.current().handle===w.handle && location.hash.indexOf("#/worker")===0) vWorker(); });
   }
+  watchLive(()=>{ if(location.hash.indexOf("#/worker")===0) vWorker(); });
+  const live=isLive(w);
+  const notLive = live ? '' : `<div class="note gold"><span class="nico">◌</span><div class="ntxt"><b>${publishing[w.handle]?'Publishing…':'Not published yet'}</b> — customers can't vouch until your record is published. <button class="btn btn-primary btn-sm mt-s" data-act="goto" data-h="#/share">Publish — get my QR</button></div></div>`;
   const ix=store.interactionsFor(w.handle);
   const {cust,attest}=splitIx(ix); const tr=T.computeTrust(cust);
   const verified = cust.filter(i=>T.isVerified(i.authSignals)).length;
@@ -248,18 +293,20 @@ function vWorker(){
   const total = cust.length+attest.length;
   const head = `<div class="row-between" style="padding:18px 2px 12px">
       <div style="display:flex;gap:12px;align-items:center">${avatar(w)}
-        <div><h2>${esc(w.name)}</h2><small class="muted">${esc(w.role)} · ${esc(w.city)}</small></div></div>
+        <div><h2>${esc(w.name)}</h2><small class="muted">${esc(w.role)}${w.city?' · '+esc(w.city):''}</small></div></div>
       <button class="ghost-btn" data-act="goto" data-h="#/settings" title="Settings">⚙</button>
     </div>`;
-  const captureCTA = `<button class="btn btn-primary" data-act="request-vouch">＋ &nbsp;Request a vouch now</button>`;
+  const captureCTA = live
+    ? `<button class="btn btn-primary" data-act="goto" data-h="#/share">▣ &nbsp;Show my QR code</button>
+       <button class="btn btn-ghost" data-act="request-vouch">＋ &nbsp;Text a customer my link</button>`
+    : `<button class="btn btn-primary" data-act="goto" data-h="#/share">Publish — get my QR</button>`;
 
   if(total===0){ // empty state — a brand-new worker
-    app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">${w.demo?demoBanner():''}${head}
+    app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">${w.demo?demoBanner():''}${head}${notLive}
       <div class="card pad-lg center stack">
         <div class="confetti">🌱</div><h2 class="serif">Your record starts now.</h2>
         <p class="muted">It's empty today — and it's already <b>yours</b>. The next great customer you serve can put the first proof on it. Build it once, keep it across jobs.</p>
         ${captureCTA}
-        <button class="btn btn-ghost" data-act="goto" data-h="#/share">Get my code &amp; link</button>
       </div>
       <div class="note ink mt"><span class="nico">🛡️</span><div class="ntxt"><b>There is no negative score here — positive-only by design.</b> Vouch is positive-only and yours to delete anytime — <a class="plain" style="color:#7fe3c0" data-act="goto" data-h="#/manifesto">our promise</a>.</div></div>
     </div>${tabbar("#/worker")}`; return;
@@ -267,7 +314,9 @@ function vWorker(){
 
   // momentum: vouches in last 30 days
   const recent = ix.filter(i=>(Date.now()-new Date(i.createdAt))<86400000*30).length;
-  app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">${w.demo?demoBanner():''}${head}
+  const recentFeed = cust.length?`<h3 class="mt" style="margin-bottom:8px">Recent feedback</h3>
+    <div class="card pad feed">${cust.slice(0,5).map(fbRow).join("")}</div>`:'';
+  app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">${w.demo?demoBanner():''}${head}${notLive}
 
     <div class="card pad-lg stack">
       ${cust.length===0
@@ -276,11 +325,10 @@ function vWorker(){
             <div class="mt-s"><span class="pill" style="background:#efeaf9;color:#7a5cc4;border-color:#ddd0f2">Care &amp; behind-the-scenes work</span></div></div></div>`
       : verified<PROVISIONAL_AT
         ? `<div style="display:flex;gap:16px;align-items:center">
-            <div class="avatar lg" style="background:linear-gradient(135deg,var(--emerald),#1b1d24);font-size:22px">${verified}</div>
-            <div><b style="font-size:18px">Building your record</b><br>
-              <small class="muted">${verified} verified · <b style="color:var(--emerald-d)">${PROVISIONAL_AT-verified} more</b> to unlock your first grade</small>
-              <div class="track mt-s" style="max-width:160px"><i style="width:${Math.round(verified/PROVISIONAL_AT*100)}%"></i></div>
-              <div class="mt-s"><span class="pill em">New · no grade shown yet</span></div></div></div>`
+            <div class="avatar lg" style="background:linear-gradient(135deg,var(--emerald),#1b1d24);font-size:22px">${cust.length}</div>
+            <div><b style="font-size:18px">${cust.length} vouch${cust.length===1?'':'es'} received</b><br>
+              <small class="muted">${verified} verified · ${recent} in the last 30 days</small>
+              <div class="mt-s"><span class="pill em">New record · summary appears as it grows</span></div></div></div>`
         : `<div class="gauge-wrap">${gauge(tr.score)}
             <div class="stack-sm">
               <span class="grade-badge" style="background:${gradeColor(tr.grade)}">${tr.grade}</span>
@@ -290,6 +338,8 @@ function vWorker(){
       <div class="note"><span class="nico">🔒</span><div class="ntxt"><b>This record is portable.</b> When you change jobs, it comes with you. Your employer can never delete or claim it — and it is positive-only by design.</div></div>
       ${captureCTA}
     </div>
+
+    ${recentFeed}
 
     <div class="stats mt">
       <div class="s"><b>${verified}</b><span>verified service events</span></div>
@@ -315,9 +365,6 @@ function vWorker(){
 
     ${cust.length?`<h3 class="mt" style="margin-bottom:8px">Score breakdown <span class="muted" style="font-weight:500;font-size:12px">— transparent, positive-only</span></h3>
     <div class="card pad">${componentBars(tr)}</div>
-
-    <h3 class="mt" style="margin-bottom:8px">Recent feedback</h3>
-    <div class="card pad feed">${cust.slice(0,5).map(fbRow).join("")}</div>
     <p class="center mt"><a class="plain" data-act="seed-feedback">▶ Preview: a customer leaving you a vouch</a></p>`:''}
   </div>${tabbar("#/worker")}`;
 }
@@ -327,7 +374,7 @@ function fbRow(i){
   return `<div class="fb"><div>${i.customerName?`<div class="avatar sm" style="background:linear-gradient(135deg,#b8852a,#1b1d24)">${initials(i.customerName)}</div>`:`<div class="avatar sm" style="background:var(--card-2);color:var(--ink-3)">★</div>`}</div>
     <div class="body"><div class="row-between"><span class="stars">${stars(i.rating)}</span>
       <small class="muted">${timeAgo(i.createdAt)}</small></div>
-    <div class="q">${esc(i.comment)}</div>
+    ${i.comment?`<div class="q">${esc(i.comment)}</div>`:''}
     <div class="chipline">${(i.chips||[]).map(c=>`<span class="minichip">${esc(c)}</span>`).join("")}</div>
     <div class="meta">${i.customerName?`<span>— ${esc(i.customerName)}${i.contactable?' · <b style="color:var(--emerald-d)">OK to contact</b>':''}</span>`:'<span>Customer</span>'}
       ${T.isVerified(i.authSignals)?`<span class="verified-tag">✓ ${esc(sigs.slice(0,2).join(" · "))}</span>`:(i.origin==="client"?'<span class="pill" style="padding:2px 8px;font-size:10.5px" title="Recorded on the worker\'s device; not checked by the server">self-recorded</span>':'')}
@@ -339,22 +386,27 @@ function fbRow(i){
 }
 
 function vShare(){
-  const w=store.current();
-  app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">
-    <div style="padding:18px 2px"><h2>Share your code</h2>
-      <p class="muted" style="font-size:14px">A customer scans or taps — and leaves feedback that lands on <b>your</b> record.</p></div>
-    <div class="card pad-lg center stack">
+  const w=store.current(); if(!w){ vLanding(); return; }
+  const live=isLive(w);
+  if(!w.demo && !live && !store.sync.status().online) store.sync.refresh();   // start waking the server now
+  watchLive(()=>{ if(location.hash.indexOf("#/share")===0) vShare(); });
+  const got=w.demo?0:store.interactionsFor(w.handle).filter(i=>i.origin==="server"||i.serverId).length;
+  app.innerHTML = topbar()+`<div class="shell fade" style="padding-bottom:90px">${w.demo?demoBanner():''}
+    <div style="padding:18px 2px"><h2>${live?'Show this to your customer':'Your QR code'}</h2>
+      <p class="muted" style="font-size:14px">${live?'They scan it with their phone camera and leave feedback that lands on <b>your</b> record. No app, no account.':'A customer scans or taps — and leaves feedback that lands on <b>your</b> record.'}</p></div>
+    ${!live ? publishCard(w) : `<div class="card pad-lg center stack">
       ${realQR(flowUrl(w.handle))}
       <div><b>${esc(w.name)}</b><br><small class="muted">${esc(w.role)}</small></div>
-      ${(!w.demo && !store.sync.status().enabled) ? `<div class="note gold" style="text-align:left"><span class="nico">◌</span><div class="ntxt"><b>Not published yet.</b> Customers can only vouch once your record is published to Vouch. <button class="btn btn-primary btn-sm mt-s" data-act="publish">Publish my record</button></div></div>` : ''}
+      ${w.demo?'':`<div class="pill em" aria-live="polite"><span class="dot"></span> Live · ${got?got+' vouch'+(got===1?'':'es')+' so far':'waiting for your first vouch'} — new ones appear here by themselves</div>`}
+      <button class="btn btn-primary" data-act="request-vouch">＋ Text a customer my link</button>
       <div class="linkcard"><span>💬</span><div style="flex:1;min-width:0"><small class="muted">For customers — leave a vouch</small><br><code>${flowUrl(w.handle)}</code></div>
         <button class="btn btn-ghost btn-sm" data-act="copy" data-v="${flowUrl(w.handle)}">Copy</button></div>
       <div class="linkcard"><span>🔗</span><div style="flex:1;min-width:0"><small class="muted">Your public record — for employers</small><br><code>${shareUrl(w.handle)}</code></div>
         <button class="btn btn-ghost btn-sm" data-act="copy" data-v="${shareUrl(w.handle)}">Copy</button></div>
-      <button class="btn btn-primary" data-act="request-vouch">＋ Request a vouch now</button>
       <div class="btn-row"><button class="btn btn-ghost btn-sm" data-act="share-card">🎇 My share card</button>
         <button class="btn btn-ghost btn-sm" data-act="goto" data-h="#/f/${w.handle}">▶ Preview</button></div>
-    </div>
+      ${(!w.demo && !store.sync.status().recoveryKey)?`<div class="note gold" style="text-align:left"><span class="nico">🔑</span><div class="ntxt"><b>Save your recovery key.</b> It is the only way to open this record on a new phone. <button class="btn btn-ghost btn-sm mt-s" style="width:auto" data-act="goto" data-h="#/settings">Get my key</button></div></div>`:''}
+    </div>`}
     <div class="card pad mt stack-sm">
       <h3>Care or behind-the-scenes work?</h3>
       <p class="muted" style="font-size:13px">If the people you help can't leave feedback, a <b>coworker, supervisor or family member</b> can witness your work instead — kept separate, never naming who you cared for.</p>
@@ -385,7 +437,8 @@ function startFlow(handle){
     payVerified:false, remote:false, preview:false, venue:"their workplace", lat:null, lng:null, before:null,
     shareBusiness:false, moreChips:false,                    // secondary sharing is OFF until the customer chooses it
     idem: (window.crypto&&crypto.randomUUID) ? crypto.randomUUID() : (Date.now()+"-"+Math.random().toString(36).slice(2)) };
-  getGeo().then(g=>{ if(g && flow && flow.handle===handle){ flow.lat=g.lat; flow.lng=g.lng; } }); // best-effort device location
+  // (No location request here: a permission prompt before any content is alarming, and location
+  //  is only ever sent if the customer taps "Share" on the last step.)
   const local=store.worker(handle);
   if(local){ // the worker previewing their own flow, or the demo world → local path
     flow.w=local; flow.remote=false; flow.preview=!local.demo; flow.geoVerified=false;   // NEVER fabricate "on-site"
@@ -393,16 +446,27 @@ function startFlow(handle){
     renderFlow(); return;
   }
   // a real customer who scanned a QR / opened a shared link → fetch the worker from the API
+  const waitMsg=(n)=>{ const el=document.getElementById("flow-wait"); if(el) el.textContent = n>=1
+      ? "Waking Vouch up — the first visit of the day can take up to a minute. Nothing has been sent yet."
+      : "Loading…"; };
   app.innerHTML = `<div class="topbar"><div class="row"><div class="wordmark" data-act="home"><span class="seal">✓</span>Vouch</div></div></div>
-    <div class="shell center" style="margin-top:60px"><span class="spin"></span><p class="muted mt-s">Loading…</p></div>`;
+    <div class="shell center" style="margin-top:60px"><span class="spin"></span><p class="muted mt-s" id="flow-wait" aria-live="polite">Loading…</p></div>`;
+  const slow=setTimeout(()=>waitMsg(1), 4000);
   if(window.Vouch.api){
-    window.Vouch.api.record(handle).then(r=>{
+    window.Vouch.api.record(handle, waitMsg).then(r=>{
+      clearTimeout(slow);
       if(location.hash!==("#/f/"+handle)) return;   // navigated away while loading
-      if(r&&r.ok&&r.worker){ flow.w=r.worker; flow.remote=true; flow.venue=r.worker.workplace||"their workplace"; renderFlow(); }
-      else app.innerHTML = topbar()+`<div class="shell fade"><div class="card pad-lg center" style="margin-top:40px"><div class="confetti">🔎</div><h2 class="serif">${r&&r.status===410?'Record deleted':(r&&(r.offline||r.timeout))?"Can't reach the server":'Code not found'}</h2><p class="muted">${r&&r.status===410?'This worker deleted their record.':(r&&(r.offline||r.timeout))?'Check your connection and try again.':'Check the code or link with the worker — no feedback was sent.'}</p><button class="btn btn-ghost mt" data-act="goto" data-h="#/find">Try another code</button></div></div>`;
+      if(r&&r.ok&&r.worker){ flow.w=r.worker; flow.remote=true; flow.venue=r.worker.workplace||"their workplace"; renderFlow(); return; }
+      const gone=r&&r.status===410, missing=r&&r.status===404;
+      app.innerHTML = topbar()+`<div class="shell fade"><div class="card pad-lg center" style="margin-top:40px"><div class="confetti">${gone||missing?'🔎':'⏳'}</div>
+        <h2 class="serif">${gone?'Record deleted':missing?'Code not found':"Vouch didn't answer"}</h2>
+        <p class="muted">${gone?'This worker deleted their record.':missing?'Check the code or link with the worker — no feedback was sent.':'The server is taking too long to wake up. Nothing was sent — please try once more.'}</p>
+        ${gone||missing?`<button class="btn btn-ghost mt" data-act="goto" data-h="#/find">Try another code</button>`
+          :`<button class="btn btn-primary mt" data-act="goto" data-h="#/f/${esc(handle)}">Try again</button>`}</div></div>`;
     });
-  } else { app.innerHTML = topbar()+`<div class="shell center" style="margin-top:60px"><p class="muted">Offline — can't load this worker.</p></div>`; }
+  } else { clearTimeout(slow); app.innerHTML = topbar()+`<div class="shell center" style="margin-top:60px"><p class="muted">Offline — can't load this worker.</p></div>`; }
 }
+
 function renderFlow(){
   const f=flow, w=f.w; const total=5;
   const prog=`<div class="progress" aria-hidden="true">${[0,1,2,3].map(s=>`<i class="${s<=f.step?'on':''}"></i>`).join("")}</div>`;
@@ -411,7 +475,7 @@ function renderFlow(){
     body=`<div class="center stack">
       ${avatar(w,'lg')}
       <div><div class="eyebrow">You were just looked after by</div><h1 class="serif" style="margin-top:4px">${esc(w.name.split(" ")[0])} 👋</h1>
-        <p class="lead mt-s">${esc(w.role)} · ${esc(f.venue)}</p></div>
+        <p class="lead mt-s">${esc(w.role)}${w.workplace?' · '+esc(w.workplace):''}</p></div>
       <div class="note" style="text-align:left"><span class="nico">💚</span><div class="ntxt"><b>This goes on ${esc(w.name.split(" ")[0])}'s own career record</b> — not the company's. You're helping a real person carry the proof of their work to wherever they go next.</div></div>
       <div><p style="font-weight:700;margin-bottom:6px">How did ${esc(w.name.split(" ")[0])} do?</p>
         <fieldset class="bigstars"><legend class="sr-only">Rating, 1 to 5 stars</legend>${[1,2,3,4,5].map(n=>`<label class="${f.rating>=n?'on':''}"><input type="radio" name="rating" value="${n}" data-tog="rate" ${f.rating===n?'checked':''}><span aria-hidden="true">★</span><span class="sr-only">${n} star${n>1?'s':''}</span></label>`).join("")}</fieldset></div>
@@ -436,8 +500,8 @@ function renderFlow(){
   } else if(f.step===3){
     const otpRow = f.otpVerified
       ? vrowDone("📱","Phone verified","One real person, not a bot")
-      : `<div class="vrow"><div class="vico">📱</div><div class="vbody"><b>Verify it's really you</b>
-          <small>Keeps fake reviews off ${esc(w.name.split(" ")[0])}'s record</small>
+      : `<div class="vrow"><div class="vico">📱</div><div class="vbody"><b>Confirm my phone number</b>
+          <small>Shows this came from one real phone</small>
           <div class="mt-s" style="display:flex;gap:8px">
             <input type="tel" placeholder="Your phone" value="${esc(f.phone)}" data-act="phone" style="flex:1">
             ${f.otpSent?`<input type="text" inputmode="numeric" aria-label="6-digit code" placeholder="6-digit code" value="${esc(f.otp)}" data-act="otp" style="width:130px">`:''}
@@ -446,23 +510,30 @@ function renderFlow(){
             ? `<button class="btn btn-primary btn-sm" data-act="otp-verify">Verify code</button>`
             : `<button class="btn btn-ghost btn-sm" data-act="otp-send">Text me a code</button>`}</div>
           <small class="muted">Confirms you control this number — it is not an identity check and the number is never stored.</small></div></div>`;
-    body=`<div class="stack"><h2 class="serif">Make it count</h2>
-      <p class="muted">Verification is what makes this feedback worth something. The more you add, the more ${esc(w.name.split(" ")[0])}'s record can be trusted.</p>
-      ${otpRow}
-      ${f.lat!=null?vrowDone("📍","Location shared","Checked against the workplace when you submit — the exact point is not kept")
-        :`<div class="vrow"><div class="vico">📍</div><div class="vbody"><b>Share your location (optional)</b><small>Lets the server check you were on-site. Nothing precise is stored.</small></div>
-          <button class="btn btn-ghost btn-sm" style="width:auto" data-act="share-location">Share</button></div>`}
-      ${f.receiptVerified?vrowDone("🧾","Receipt read",f.receiptText||"receipt captured")
-        :`<div class="vrow"><div class="vico">🧾</div><div class="vbody"><b>Add your receipt (optional)</b><small>Corroborates a real transaction; the photo is read once and not kept</small></div>
-          <button class="btn btn-ghost btn-sm" style="width:auto" data-act="receipt">Add</button></div>`}
+    const cap=store.sync.status();
+    const evidence=[
+      f.lat!=null?vrowDone("📍","Location shared","Checked against the workplace when you submit — the exact point is not kept")
+        :`<div class="vrow"><div class="vico">📍</div><div class="vbody"><b>Share my location</b><small>Lets the server check you were on-site. Nothing precise is stored.</small></div>
+          <button class="btn btn-ghost btn-sm" style="width:auto" data-act="share-location">Share</button></div>`,
+      cap.otpLive?otpRow:'',
+      cap.ocrLive?(f.receiptVerified?vrowDone("🧾","Receipt read",f.receiptText||"receipt captured")
+        :`<div class="vrow"><div class="vico">🧾</div><div class="vbody"><b>Add my receipt</b><small>Corroborates a real transaction; the photo is read once and not kept</small></div>
+          <button class="btn btn-ghost btn-sm" style="width:auto" data-act="receipt">Add</button></div>`):''
+    ].filter(Boolean).join("");
+    body=`<div class="stack"><h2 class="serif">Ready to send</h2>
       <div class="card pad" style="text-align:left"><b>Before you submit</b>
         <div class="chipline mt-s">
           <span class="minichip">${f.name?('Shown as '+esc(f.name)):'Anonymous'}</span>
           <span class="minichip">Shared with ${esc(f.venue)}: ${f.shareBusiness?'yes':'no'}</span>
           <span class="minichip">Contactable as a reference: ${f.contactable&&f.name?'yes':'no'}</span>
           <span class="minichip">Evidence: ${[f.otpVerified?'phone':'',f.lat!=null?'location':'',f.receiptVerified?'receipt':''].filter(Boolean).join(', ')||'none'}</span>
-        </div><a class="plain" style="font-size:13px" data-act="back">Edit</a></div>
-      <div class="note" style="background:var(--card-2);border-color:var(--line)"><span class="nico">🔒</span><div class="ntxt"><b>Every step here is optional.</b> Without them your words are recorded as recognition (not transaction-verified). Nothing is ever tied to money.</div></div>
+        </div><button class="btn btn-ghost btn-sm mt-s" style="width:auto" data-act="back">Edit my answers</button></div>
+      ${f.sendError?`<div class="inline-err" role="alert">${esc(f.sendError)}</div>`:''}
+      <button class="btn btn-primary" id="submit-btn" data-act="submit">${f.preview?'Finish preview':'Submit my vouch'}</button>
+      <button class="btn btn-ghost" data-act="back">Back</button>
+      <details class="more" ${(f.lat!=null||f.otpVerified||f.receiptVerified||f.otpSent)?'open':''}><summary>Optional — add evidence</summary>
+        <div class="stack"><p class="muted" style="font-size:13px">Your vouch counts as it is. Evidence lets the record say what was checked.</p>${evidence}</div></details>
+      <div class="note" style="background:var(--card-2);border-color:var(--line)"><span class="nico">🔒</span><div class="ntxt">Without evidence your words are recorded as recognition (not transaction-verified). Nothing is ever tied to money.</div></div>
     </div>`;
   } else if(f.step===4){
     const first=esc(w.name.split(" ")[0]);
@@ -472,7 +543,7 @@ function renderFlow(){
     body=`<div class="delta stack fade">
       <div class="confetti">${f.preview?'👀':'🎉'}</div><h2 class="serif">${f.preview?'Preview complete':'Thank you.'}</h2>
       <p class="muted">${f.preview?'That was a preview of what your customers see — nothing was recorded.':(f.remote?`Recorded on ${first}'s Vouch record.`:`Added to ${first}'s record on this device.`)}</p>
-      ${after&&!f.preview?`<div class="ring">${gauge(after.score,128)}</div>
+      ${after&&!f.preview&&((after.metrics&&after.metrics.V)||0)>=PROVISIONAL_AT?`<div class="ring">${gauge(after.score,128)}</div>
       <div class="up">${delta>0?`▲ +${delta} · `:''}evidence summary: ${after.grade==='—'?'building':'grade '+after.grade}</div>`:''}
       ${f.preview?'':`<div class="card pad" style="text-align:left"><b>Evidence attached</b>
         <div class="chipline mt-s">${sigs.length?sigs.map(s=>`<span class="pill em">✓ ${esc(T.AUTH_LABEL[s]||s)}</span>`).join(""):'<span class="pill">Recognition received — not transaction-verified</span>'}
@@ -483,19 +554,18 @@ function renderFlow(){
         <div class="linkcard"><span>🔑</span><div style="flex:1;min-width:0"><small class="muted">Entry #${f.serverId} · correction code</small><br><code>${esc(f.revokeToken)}</code></div>
           <button class="btn btn-ghost btn-sm" data-act="copy" data-v="Vouch entry #${f.serverId} — correction code: ${esc(f.revokeToken)} — ${shareUrl("").replace(/#\/r\/$/,"")}#/correct/${f.serverId}">Copy</button></div>
         <a class="plain" style="font-size:13px" data-act="goto" data-h="#/correct/${f.serverId}">Withdraw or report this entry now</a></div>`:''}`}
-      <div class="note ink" style="text-align:left"><span class="nico">✨</span><div class="ntxt"><b>You're a service worker too?</b> You can keep a record like this — free, portable, and yours to export or delete.</div></div>
+      ${f.preview?`<button class="btn btn-primary" data-act="goto" data-h="#/share">Back to my QR code</button>`
+      :`<div class="note ink" style="text-align:left"><span class="nico">✨</span><div class="ntxt"><b>You're a service worker too?</b> You can keep a record like this — free, portable, and yours to export or delete.</div></div>
       <button class="btn btn-primary" data-act="enter-worker">Start my own Vouch record</button>
       <button class="btn btn-dark" data-act="invite-worker">💚 Send Vouch to a worker who deserves it</button>
-      <button class="btn btn-ghost" data-act="goto" data-h="#/r/${w.handle}">See ${first}'s public record</button>
+      <button class="btn btn-ghost" data-act="goto" data-h="#/r/${w.handle}">See ${first}'s public record</button>`}
     </div>`;
   }
   const canNext = f.step!==0 || f.rating>0;
-  const nav = f.step<4 ? `<div class="mt" style="padding-top:8px">
-      ${f.step===3
-        ? `<button class="btn btn-primary" id="submit-btn" data-act="submit">${f.preview?'Finish preview':'Submit my vouch'}</button>
-           ${f.otpVerified?'':'<p class="center muted mt-s" style="font-size:12px">You can submit right now — verifying just makes it count for more. No account needed.</p>'}`
-        : `<button class="btn btn-primary" data-act="next" ${canNext?'':'disabled style=opacity:.45'}>${f.step===0?'Continue':'Continue'}</button>`}
-      ${f.step>0&&f.step<4?`<button class="btn btn-ghost mt-s" data-act="back">Back</button>`:''}
+  // step 3 carries its own Submit (above the optional evidence), so no footer nav there
+  const nav = f.step<3 ? `<div class="mt" style="padding-top:8px">
+      <button class="btn btn-primary" data-act="next" ${canNext?'':'disabled style=opacity:.45'}>Continue</button>
+      ${f.step>0?`<button class="btn btn-ghost mt-s" data-act="back">Back</button>`:''}
     </div>` : "";
   app.innerHTML = `<div class="topbar"><div class="row"><div class="wordmark" data-act="home"><span class="seal">✓</span>Vouch</div>
     <div class="spacer"></div><small class="muted">${f.step<4?`Step ${f.step+1} of 4`:'Done'}</small></div></div>
@@ -507,20 +577,29 @@ function submitFeedback(){
   const f=flow, w=f.w;
   if(f.busy) return;
   if(f.remote){ // a real customer → the worker's server record (evidence is decided by the server)
-    const body={ rating:f.rating||5,
-      comment:f.comment||(f.rating>=5?"Great service — left through Vouch.":"Thanks for the service."),
+    // Sent exactly as the customer left it: an empty comment stays empty (the app used to invent
+    // "Great service…" in their name), and a phone number is sent only if they verified it.
+    // The body is frozen on the first attempt so automatic retries are byte-identical.
+    const body=f.sentBody || (f.sentBody={ rating:f.rating||5,
+      comment:(f.comment||"").trim(),
       chips:[...f.chips], customer_name:f.name||null, contactable:!!(f.name&&f.contactable), solicited:false,
-      phone:f.phone||null, otp_code:(f.otpVerified&&f.otp)?f.otp:null,
+      phone:f.otpVerified?(f.phone||null):null, otp_code:(f.otpVerified&&f.otp)?f.otp:null,
       receipt_text: (f.receiptVerified&&f.receiptText)?f.receiptText:null,
-      lat:f.lat, lng:f.lng, venue:f.venue, shareBusiness:!!f.shareBusiness };
-    const btn=document.getElementById("submit-btn"); if(btn){ btn.disabled=true; btn.textContent="Sending…"; }
-    f.busy=true; const myFlow=f;
-    window.Vouch.api.feedback(w.handle, body, f.idem).then(r=>{
+      lat:f.lat, lng:f.lng, venue:f.venue, shareBusiness:!!f.shareBusiness });
+    const btn=()=>document.getElementById("submit-btn");
+    if(btn()){ btn().disabled=true; btn().textContent="Sending…"; }
+    f.busy=true; f.sendError=""; const myFlow=f;
+    const onWait=()=>{ if(flow===myFlow && btn()) btn().textContent="Still sending… keep this open"; };
+    window.Vouch.api.feedback(w.handle, body, f.idem, onWait).then(r=>{
       if(flow!==myFlow) return;                       // the customer navigated away — never render a stale result
       f.busy=false;
-      if(r&&r.ok){ f.serverTrust=r.trust; f.before=null; f.addedSignals=r.attached_signals||[]; f.revokeToken=r.revoke_token||""; f.serverId=r.interaction_id; f.step=4; confetti(); renderFlow(); }
-      else { if(btn){ btn.disabled=false; btn.textContent="Submit my vouch"; }
-        toast(r&&r.status===410?"This record was deleted by its owner":r&&r.status===429?"Too many submissions — please wait a minute":r&&r.timeout?"The server is slow — try again":"Couldn't submit — check your connection and try again"); }
+      if(r&&r.ok){ f.serverTrust=r.trust; f.before=null; f.addedSignals=r.attached_signals||[]; f.revokeToken=r.revoke_token||""; f.serverId=r.interaction_id; f.step=4; confetti(); renderFlow(); window.scrollTo(0,0); }
+      else { // stays on screen (not a toast that disappears): the customer must know it did NOT go through
+        f.sendError = r&&r.status===410 ? "This record was deleted by its owner, so nothing was sent."
+          : r&&r.status===429 ? "Too many submissions from this connection — wait a minute, then tap Submit again."
+          : r&&r.status===409 ? "This vouch was already sent once — nothing more to do."
+          : "It didn't go through yet — Vouch is slow to wake up. Your answers are still here: tap Submit again.";
+        renderFlow(); }
     });
     return;
   }
@@ -582,7 +661,7 @@ function renderRecordLocal(w){
     <div class="record-hd stack">
       <div class="row-between"><div style="display:flex;gap:14px;align-items:center">${avatar(w,'lg')}
         <div><h1 style="font-size:24px;color:#fff">${esc(w.name)}</h1>
-          <div class="muted" style="margin-top:2px">${esc(w.role)} · ${esc(w.city)}</div></div></div>
+          <div class="muted" style="margin-top:2px">${esc(w.role)}${w.city?' · '+esc(w.city):''}</div></div></div>
         <div class="center" style="flex:none">${cust.length===0
           ? `<span class="pill" style="background:#efeaf9;color:#7a5cc4;border-color:#ddd0f2">Witnessed record</span>`
           : verified<PROVISIONAL_AT
@@ -761,7 +840,7 @@ function vEmployer(){
         <input type="text" id="pl-role" placeholder="Your role (Owner, GM…)" style="flex:2">
       </div>
       <button class="btn btn-primary" data-act="pilot-submit">Request my pilot →</button>
-      <p class="center muted" style="font-size:11.5px">We'll reach out within a day. This funds the free worker product.</p>
+      <p class="center muted" style="font-size:11.5px">We'll be in touch. This funds the free worker product.</p>
     </div>
     <p class="center muted mt" style="font-size:11.5px">Sample digest, aggregated from demo data. Real digests are per-location and include only customer-shared, consented feedback.</p>
   </div>`;
@@ -798,39 +877,36 @@ function vMethod(){
 }
 
 /* ---------- onboarding ---------- */
-let onboard={ stealth:true, contact:false, venueLat:null, venueLng:null, publish:false };
+let onboard={ stealth:true, contact:false, venueLat:null, venueLng:null, more:false };
 function vOnboard(){
-  const o=onboard;
+  const o=onboard, own=mine();
   app.innerHTML = topbar()+`<div class="shell fade">
     <div style="padding:18px 2px"><h1 class="serif" style="font-size:26px">Start your record</h1>
-      <p class="lead mt-s">Free, and yours to keep, export or delete. No employer needed — this is <b>your</b> personal record. Any customer-facing job works.</p></div>
+      <p class="lead mt-s">Two answers and you have a QR code your customers can scan. Free, and yours to keep, export or delete.</p></div>
+    ${own?`<div class="note"><span class="nico">✓</span><div class="ntxt">This phone already has a record for <b>${esc(own.name)}</b>. <a class="plain" data-act="goto" data-h="#/share">Open my QR code →</a></div></div>`:''}
     <div class="card pad stack">
       <div class="field"><label class="lbl" for="ob-name">Your name</label><input type="text" id="ob-name" placeholder="e.g. Maria Reyes" autocomplete="name" value="${esc(onboard.name||'')}"></div>
-      <div class="field"><label class="lbl" for="ob-role">Your role</label><input type="text" id="ob-role" placeholder="Bartender, Stylist, Driver, Cleaner, Teller…" value="${esc(onboard.role||'')}"></div>
-      <div class="field"><label class="lbl" for="ob-city">City</label><input type="text" id="ob-city" placeholder="e.g. Chicago" autocomplete="address-level2" value="${esc(onboard.city||'')}"></div>
-      <div class="field"><label class="lbl" for="ob-head">One line about how you work (optional)</label><textarea id="ob-head" rows="2" placeholder="e.g. Five years behind the bar — I remember your order.">${esc(onboard.head||'')}</textarea></div>
+      <div class="field"><label class="lbl" for="ob-role">What you do</label><input type="text" id="ob-role" placeholder="Bartender, Stylist, Driver, Cleaner, Teller…" value="${esc(onboard.role||'')}"></div>
 
-      <div class="divider"></div>
-      <h3>Your safety &amp; control</h3>
-      <label class="toggle ${o.stealth?'on':''}"><input type="checkbox" data-tog="ob-toggle" data-k="stealth" ${o.stealth?'checked':''}><div class="sw"></div>
-        <div class="txt"><b>Discreet mode</b><small>Your code lives on your <i>personal</i> stuff (phone, socials, a card) — never employer property. Your boss never needs to know you're building this.</small></div></label>
-      <label class="toggle ${o.contact?'on':''}"><input type="checkbox" data-tog="ob-toggle" data-k="contact" ${o.contact?'checked':''}><div class="sw"></div>
-        <div class="txt"><b>Let customers reach me as a reference</b><small><b>Off by default.</b> When off, all feedback is anonymous-to-you and no one can contact you. You can turn this on per-person later, masked, and revoke anytime.</small></div></label>
-      <div class="toggle ${o.venueLat?'on':''}" role="button" tabindex="0" data-act="ob-geo" aria-pressed="${!!o.venueLat}"><div class="sw"></div>
-        <div class="txt"><b>Set my workplace location</b><small>${o.venueLat?'Location saved ✓ — customers who share their location can be checked as on-site.':'Optional: lets on-site customer vouches be location-checked. Nothing is shared with your employer.'}</small></div></div>
-      <div class="divider"></div>
-      <h3>Publishing</h3>
-      <label class="toggle ${o.publish?'on':''}"><input type="checkbox" data-tog="ob-publish" ${o.publish?'checked':''}><div class="sw"></div>
-        <div class="txt"><b>Publish my record so customers can vouch</b><small>${o.publish?'Your name, role, city and the vouches you receive will be stored on Vouch\'s server and shown on your public page. You can delete it anytime.':'Off — your record stays on this device. Customers cannot vouch until you publish it (here or in Settings).'}</small></div></label>
-      <div class="note ${o.contact?'gold':''}"><span class="nico">${o.contact?'⚠️':'🛡️'}</span><div class="ntxt">${o.contact
-        ? `Contact is <b>ON</b>. Only people you individually approve can reach you, always through masked relay — your real number, location and schedule stay hidden. You can switch this off anytime.`
-        : `Contact is <b>OFF</b> — the safe default. You still collect verified feedback; no customer can ever reach you. Recommended for overnight, in-home, solo and safety-sensitive work.`}</div></div>
+      <button class="btn btn-primary" data-act="create" data-pub="1">Create &amp; publish — get my QR</button>
+      <p class="muted" style="font-size:12px;text-align:center">Publishing stores your name, role and the vouches you receive on Vouch's server and shows them on your public page. Delete it anytime.
+        <br><a class="plain" data-act="create" data-pub="0">Create without publishing (keep it on this phone)</a></p>
 
-      <button class="btn btn-primary" data-act="create">Create my Service Record</button>
-      <p class="center muted" style="font-size:12px">This record is <b>yours</b> — portable across jobs, and yours to export or delete.<br>
+      <details class="more" id="ob-more" ${o.more?'open':''}><summary>More options</summary><div class="stack">
+        <div class="field"><label class="lbl" for="ob-city">City (optional)</label><input type="text" id="ob-city" placeholder="e.g. Chicago" autocomplete="address-level2" value="${esc(onboard.city||'')}"></div>
+        <div class="field"><label class="lbl" for="ob-head">One line about how you work (optional)</label><textarea id="ob-head" rows="2" placeholder="e.g. Five years behind the bar — I remember your order.">${esc(onboard.head||'')}</textarea></div>
+        <label class="toggle ${o.stealth?'on':''}"><input type="checkbox" data-tog="ob-toggle" data-k="stealth" ${o.stealth?'checked':''}><div class="sw"></div>
+          <div class="txt"><b>Discreet mode</b><small>Your code lives on your <i>personal</i> stuff (phone, socials, a card) — never employer property.</small></div></label>
+        <label class="toggle ${o.contact?'on':''}"><input type="checkbox" data-tog="ob-toggle" data-k="contact" ${o.contact?'checked':''}><div class="sw"></div>
+          <div class="txt"><b>Let customers reach me as a reference</b><small><b>Off by default</b> — no customer can contact you. You can change this later.</small></div></label>
+        <div class="toggle ${o.venueLat?'on':''}" role="button" tabindex="0" data-act="ob-geo" aria-pressed="${!!o.venueLat}"><div class="sw"></div>
+          <div class="txt"><b>Set my workplace location</b><small>${o.venueLat?'Location saved ✓ — customers who share their location can be checked as on-site.':'Optional: lets on-site vouches be location-checked. Never shown publicly, never shared with your employer.'}</small></div></div>
+      </div></details>
+      <p class="center muted" style="font-size:12px">This record is <b>yours</b> — portable across jobs. No employer needed.<br>
         <a class="plain" data-act="goto" data-h="#/privacy">Privacy: what we hold &amp; never touch</a> · <a class="plain" data-act="goto" data-h="#/terms">Terms</a></p>
     </div>
-    <div class="hr-or" style="margin:18px 0">or explore the demo</div>
+    <p class="center mt"><a class="plain" data-act="goto" data-h="#/signin">Already have a record? Open it with your recovery key</a></p>
+    <div class="hr-or" style="margin:18px 0">or look at a sample record</div>
     <div class="btn-row"><button class="btn btn-ghost btn-sm" data-act="goto" data-h="#/worker/maria-reyes">Maria · bartender</button>
       <button class="btn btn-ghost btn-sm" data-act="goto" data-h="#/worker/renee-adams">Renée · stylist</button>
       <button class="btn btn-ghost btn-sm" data-act="goto" data-h="#/worker/devon-carter">Devon · driver</button></div>
@@ -917,7 +993,7 @@ function vExport(handle){
         </div>
 
         ${refs.length?`<h3 class="cert-h">Customer references — consented &amp; contactable (${refs.length} of ${allRefs.length} shown)</h3>
-        <div class="stack-sm">${refs.map(r=>`<div class="ref"><div class="q">“${esc(r.comment)}”</div><div class="by"><b>${esc(r.customerName)}</b> · verified customer · ✓ OK to contact</div></div>`).join("")}</div>`:''}
+        <div class="stack-sm">${refs.map(r=>`<div class="ref">${r.comment?`<div class="q">“${esc(r.comment)}”</div>`:''}<div class="by"><b>${esc(r.customerName)}</b> · verified customer · ✓ OK to contact</div></div>`).join("")}</div>`:''}
         ${attest.length?`<h3 class="cert-h">Witnessed by colleagues &amp; families</h3>
         <div class="stack-sm">${attest.slice(0,8).map(a=>`<div class="ref" style="border-left-color:#8a94a6"><div class="q">“${esc(a.comment)}”</div><div class="by"><b>${esc(a.attestorName)}</b> · ${esc(a.attestorRelation)} · ${esc(a.attestorTenure)}</div></div>`).join("")}</div>`:''}
 
@@ -957,22 +1033,31 @@ function vSettings(){
     </div>
 
     ${store.sync.status().pendingDeletions?`<div class="note gold"><span class="nico">🗑</span><div class="ntxt"><b>${store.sync.status().pendingDeletions} deletion pending cloud confirmation.</b> ${store.sync.status().pendingBlocked?'Sign in with the account that owns it to finish.':'It retries automatically whenever this device is online.'}</div></div>`:''}
-    ${(()=>{ const s=store.sync.status(); const gated=s.signedIn&&s.online; return `<h3 class="mt" style="margin-bottom:8px">Account &amp; cloud backup</h3>
+    ${(()=>{ const s=store.sync.status(); const gated=s.signedIn&&s.online; return `<h3 class="mt" style="margin-bottom:8px">Publishing &amp; recovery</h3>
     <div class="card pad stack-sm">
-      <div class="row-between"><div><b>${s.signedIn?'<span style="color:var(--emerald-d)">● Signed in</span>':(s.online?'<span class="muted">○ Not signed in</span>':'<span class="muted">○ Offline — working locally</span>')}</b>
-        <br><small class="muted">${s.signedIn?esc(s.email)+(s.last?' · backed up '+timeAgo(new Date(s.last).toISOString()):' · ready to back up'):(s.online?'Sign in to back up &amp; restore across devices.':'Your record is safe on this device. Sign-in is optional.')}</small></div>
+      <div class="row-between"><div><b>${isLive(w)?'<span style="color:var(--emerald-d)">● Live</span>':(s.online?'<span class="muted">○ On this phone only</span>':(s.waking?'<span class="muted">○ Connecting…</span>':'<span class="muted">○ Offline — working locally</span>'))}</b>
+        <br><small class="muted">${isLive(w)?(s.email?esc(s.email)+' · ':'')+(s.last?'backed up '+timeAgo(new Date(s.last).toISOString()):'backs up after each change'):'Your record is safe on this phone. Publish it when you want customers to vouch.'}</small></div>
         ${s.busy?'<span class="spin"></span>':''}</div>
-      ${!s.enabled?`<div class="note gold"><span class="nico">◌</span><div class="ntxt"><b>Not published.</b> Your record lives only on this device; customers can't vouch until you publish it. <button class="btn btn-primary btn-sm mt-s" data-act="publish" ${s.online?'':'disabled'}>Publish my record</button>${s.online?'':' <small>(needs a connection)</small>'}</div></div>`
+      ${!isLive(w)?`<div class="note gold"><span class="nico">◌</span><div class="ntxt"><b>${publishing[w.handle]?'Publishing…':'Not published.'}</b> Your record lives only on this device; customers can't vouch until you publish it.${s.lastError?` <span style="color:var(--gold)">${esc(s.lastError)}</span>`:''} <button class="btn btn-primary btn-sm mt-s" data-act="publish" ${publishing[w.handle]?'disabled':''}>Publish my record</button></div></div>`
         :`<div class="note"><span class="nico">✓</span><div class="ntxt"><b>Published.</b> Customers can vouch; changes back up automatically.${s.pendingDeletions?` <b>${s.pendingDeletions} deletion pending</b> cloud confirmation.`:''}${s.lastError?` <span style="color:var(--gold)">${esc(s.lastError)}</span>`:''}</div></div>`}
+      ${s.signedIn&&!w.demo?`<div class="card pad stack-sm" style="background:var(--card-2)" id="rk-card">
+          <b>🔑 Recovery key</b>
+          ${rkShown?`<p class="muted" style="font-size:13px">Save this somewhere safe <b>now</b> — screenshot it, or send it to yourself. It is shown once. Anyone who has it can open your record.</p>
+              <div class="keybox" id="rk-value">${esc(rkShown)}</div>
+              <div class="btn-row"><button class="btn btn-ghost btn-sm" data-act="copy" data-v="${esc(rkShown)}">Copy</button>
+                <button class="btn btn-ghost btn-sm" data-act="rk-share">Send to myself</button></div>
+              <button class="btn btn-primary btn-sm" data-act="rk-done">I saved it</button>`
+            :`<p class="muted" style="font-size:13px">${s.recoveryKey?'You have a recovery key. Lost it? Make a new one — the old one stops working.':'New phone, lost phone, cleared browser? This key opens your record again. Without it (or an email on the account) a lost phone means a lost record.'}</p>
+              <button class="btn ${s.recoveryKey?'btn-ghost':'btn-primary'} btn-sm" style="width:auto" data-act="rk-make">${s.recoveryKey?'Make a new recovery key':'Get my recovery key'}</button>`}
+        </div>`:''}
       ${store.storageError()?`<div class="note gold"><span class="nico">⚠</span><div class="ntxt">${esc(store.storageError())}</div></div>`:''}
       ${s.signedIn
         ? `<label class="toggle ${s.enabled?'on':''}"><input type="checkbox" data-tog="sync-toggle" ${s.enabled?'checked':''}><div class="sw"></div><div class="txt"><b>Auto-back-up after changes</b><small>Local-first: your device is always the source of truth.</small></div></label>
-           <div class="btn-row"><button class="btn btn-ghost btn-sm" data-act="sync-now" ${gated?'':'disabled style=opacity:.45'}>↑ Back up now</button>
-            <button class="btn btn-ghost btn-sm" data-act="sync-restore" ${gated?'':'disabled style=opacity:.45'}>↓ Merge from cloud</button>
+           <div class="btn-row"><button class="btn btn-ghost btn-sm" data-act="sync-restore" ${gated?'':'disabled style=opacity:.45'}>↓ Check for new vouches</button>
             <button class="btn btn-ghost btn-sm" data-act="signout">Sign out</button></div>
-           ${s.anonymous?`<div class="note gold"><span class="nico">⚠</span><div class="ntxt"><b>This device holds the only key to your published record.</b> You have not added an email, so signing out here would leave it unrecoverable. Add an email first — it takes a minute and nothing else changes.</div></div>`:''}`
-        : `<button class="btn btn-primary" data-act="goto" data-h="#/signin" ${s.online?'':'disabled style=opacity:.45'}>${s.online?'Sign in to back up':'Offline — sign-in unavailable'}</button>`}
-      <small class="muted" style="font-size:11.5px">Server: ${esc(s.base||'(none)')} · We never sell your data and you can delete it anytime — <a class="plain" data-act="goto" data-h="#/privacy">privacy policy</a> · <a class="plain" data-act="goto" data-h="#/terms">terms</a>.</small>
+           ${s.anonymous?`<div class="note gold"><span class="nico">⚠</span><div class="ntxt"><b>This phone holds the only way into your published record.</b> ${s.recoveryKey?'Signing out here means you will need your recovery key to get back in.':'Get your recovery key above before signing out, or the record cannot be opened again.'}</div></div>`:''}`
+        : `<button class="btn btn-ghost" data-act="goto" data-h="#/signin">Open an existing record (recovery key)</button>`}
+      <small class="muted" style="font-size:11.5px"><a class="plain" data-act="goto" data-h="#/contact">Contact Vouch / get help</a> · We never sell your data and you can delete it anytime — <a class="plain" data-act="goto" data-h="#/privacy">privacy policy</a> · <a class="plain" data-act="goto" data-h="#/terms">terms</a>.</small>
     </div>`; })()}
 
     ${store.sync.status().signedIn?`<h3 class="mt" style="margin-bottom:8px">Notifications</h3>
@@ -1151,7 +1236,7 @@ function vRecognize(){
 function vPrivacy(){
   const rows=[
     ["📱","Your record lives on YOUR phone first","Vouch is local-first. Your record is stored on your own device. If you never turn on cloud backup, nothing is ever sent to a server at all."],
-    ["☁️","Cloud backup is opt-in — and scoped to you","If you sign in (email code, no password), your record syncs to our server so you can restore it on a new phone. It's tied to your account; no one else's token can read, change, or delete it."],
+    ["☁️","Cloud backup is opt-in — and scoped to you","Nothing leaves this phone until you publish. When you do, your record is stored on our server, tied to this phone's key; a recovery key (shown once, never stored in readable form) opens it on a new phone. No one else's key can read your private settings, change, or delete it."],
     ["📞","We never store phone numbers","When a customer verifies by phone, the number is used once, in memory, to create an anonymous one-way code — then discarded. The number itself is never written anywhere."],
     ["🧾","We never keep receipt photos","A receipt photo is read once to extract merchant/date/total, then discarded. The photo is never saved."],
     ["📍","We never store exact locations","On-site verification produces a yes/no answer. A customer's exact GPS point is never kept — only a coarse (~1 km) area, solely so review-farms can be caught."],
@@ -1193,7 +1278,7 @@ function vTerms(){
         ["5. No employer coercion","Employers may not require workers to use Vouch, demand access, or take action against a worker for having (or not having) a record. Employer accounts that abuse this get removed."],
         ["6. Respect the customer","Customers choose whether to verify and whether to be contactable. Their choices are honored exactly as made, and can't be overridden by anyone."],
         ["7. No warranty, no lawyers needed","Vouch is provided as-is. We work hard to keep it up and honest, but it's a free tool, not an insurance product. Nothing here is legal advice."],
-        ["8. Corrections and disputes","Every entry can be reported. Reviewers receive a correction code to withdraw their own words. Reports about private information, harassment or consent hide an entry immediately while a person reviews it; other reports are reviewed before anything changes. Workers can hide any entry from their public record. Disputed evidence is quarantined, never used to punish anyone automatically."],
+        ["8. Corrections and disputes","Every entry can be reported. Reviewers receive a correction code to withdraw their own words. The author of an entry can hide it immediately with their correction code. Every other report is reviewed by a person before anything changes, so a report alone cannot remove someone's vouches. Workers can hide any entry from their own public record. Nothing is ever used to punish anyone automatically."],
       ].map(x=>`<div style="padding:7px 0"><b style="font-size:14px">${x[0]}</b><br><small class="muted">${x[1]}</small></div>`).join('<div class="divider" style="margin:0"></div>')}
     </div>
     <div class="btn-row mt"><button class="btn btn-ghost btn-sm" data-act="goto" data-h="#/privacy">Privacy policy</button>
@@ -1208,19 +1293,19 @@ function vCorrect(id){
   const c=correct, sup=store.sync.status().support;
   app.innerHTML = topbar()+`<div class="shell fade">
     <div style="padding:18px 2px"><h1 class="serif" style="font-size:26px">Correct, withdraw or report an entry</h1>
-      <p class="lead mt-s">Every entry on Vouch can be questioned. Reviewers can withdraw their own words with their correction code; anyone can report an entry. Reports about private information, harassment or consent hide the entry immediately while a person reviews it.</p></div>
+      <p class="lead mt-s">Every entry on Vouch can be questioned. Reviewers can withdraw their own words with their correction code; anyone can report an entry. If you wrote the entry, your correction code hides it immediately. Every other report goes to a person to review, and the entry stays visible until they decide.</p></div>
     ${c.done?`<div class="card pad-lg center stack-sm"><div class="confetti">${c.done.ok?'✅':'⚠️'}</div><h2 class="serif">${esc(c.done.title)}</h2><p class="muted">${esc(c.done.msg)}</p>${c.done.case?`<code>Case #${esc(String(c.done.case))}</code>`:''}<button class="btn btn-ghost mt" data-act="home">Home</button></div>`
     :`<div class="card pad stack">
       <div class="field"><label class="lbl" for="cr-id">Entry number</label><input type="text" id="cr-id" inputmode="numeric" placeholder="e.g. 142 (shown with the entry, or on your confirmation)" value="${esc(c.id)}"></div>
       <div class="field"><label class="lbl" for="cr-reason">What's the problem?</label>
         <select id="cr-reason" class="sel">
-          ${[["withdraw","I wrote this — withdraw it (needs my correction code)"],["wrong_worker","This is about the wrong worker"],["fabricated","This encounter didn't happen / looks fabricated"],["duplicate","Duplicate of another entry"],["private_info","It contains private information (hidden immediately)"],["harassment","Harassment or abuse (hidden immediately)"],["coercion","I was pressured to leave this"],["other","Something else"]]
+          ${[["withdraw","I wrote this — withdraw it (needs my correction code)"],["wrong_worker","This is about the wrong worker"],["fabricated","This encounter didn't happen / looks fabricated"],["duplicate","Duplicate of another entry"],["private_info","It contains private information"],["harassment","Harassment or abuse"],["coercion","I was pressured to leave this"],["other","Something else"]]
             .map(([v,l])=>`<option value="${v}" ${c.reason===v?'selected':''}>${l}</option>`).join("")}</select></div>
       <div class="field"><label class="lbl" for="cr-code">Correction code ${c.reason==="withdraw"?'(required)':'(optional — only if you wrote the entry)'}</label><input type="text" id="cr-code" placeholder="From your confirmation screen" value="${esc(c.code)}" autocomplete="off"></div>
       <div class="field"><label class="lbl" for="cr-note">Details (optional)</label><textarea id="cr-note" rows="3" placeholder="What should a reviewer know?">${esc(c.note)}</textarea></div>
       <div class="field"><label class="lbl" for="cr-contact">Your email, if you want a reply (optional, never published)</label><input type="text" id="cr-contact" inputmode="email" value="${esc(c.contact)}"></div>
       <button class="btn btn-primary" id="cr-submit" data-act="correct-submit" ${c.busy?'disabled':''}>${c.busy?'Sending…':(c.reason==="withdraw"?'Withdraw my entry':'Send report')}</button>
-      <p class="muted" style="font-size:12px">${sup?`Or email the operator directly: <a class="plain" href="mailto:${esc(sup)}">${esc(sup)}</a>.`:'A named support contact will be shown here once the operator configures one.'} Reports are handled by a person; nothing is decided automatically except the immediate hiding above.</p>
+      <p class="muted" style="font-size:12px">${sup&&sup.includes("@")?`Or email the operator directly: <a class="plain" href="mailto:${esc(sup)}">${esc(sup)}</a>.`:`Anything else: <a class="plain" data-act="goto" data-h="#/contact">contact Vouch</a>.`} Reports are handled by a person; nothing is decided automatically, except that an author can always hide their own entry.</p>
     </div>`}
   </div>`;
 }
@@ -1241,25 +1326,54 @@ function vFind(){
 }
 
 /* ---------- sign in (passwordless) ---------- */
+let rkShown="";
 let signin={ step:0, email:"", code:"", devCode:"", busy:false };
 function vSignin(){
-  const s=signin;
+  const s=signin, st=store.sync.status();
+  const local=/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  const emailOk=st.emailLive||local;
   app.innerHTML = topbar()+`<div class="shell fade">
-    <div style="padding:20px 2px"><div class="eyebrow">Your account</div>
-      <h1 class="serif" style="font-size:26px;margin-top:6px">Sign in to back up your record</h1>
-      <p class="lead mt-s">No password — we email you a one-time code. Your record stays <b>yours</b>; this just lets you restore it on a new phone, and you can delete everything anytime. <a class="plain" data-act="goto" data-h="#/manifesto">our promise →</a></p></div>
+    <div style="padding:20px 2px"><div class="eyebrow">Your record</div>
+      <h1 class="serif" style="font-size:26px;margin-top:6px">Open your record on this phone</h1>
+      <p class="lead mt-s">New phone, or cleared your browser? Your <b>recovery key</b> brings your record and every vouch back.</p></div>
+    <div class="card pad stack">
+      <label class="lbl" for="rk-input">Recovery key</label>
+      <input type="text" id="rk-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(s.key||'')}">
+      <button class="btn btn-primary" data-act="rk-open" ${s.busy?'disabled style=opacity:.6':''}>${s.busy?'Opening… (can take a minute)':'Open my record'}</button>
+      <small class="muted">You get the key in Settings after you publish. It is not stored on Vouch in readable form, so nobody can look it up for you.</small>
+    </div>
+    ${emailOk?`<div class="hr-or" style="margin:18px 0">or use email</div>
     <div class="card pad stack">
       ${s.step===0?`
         <input type="text" inputmode="email" placeholder="you@email.com" value="${esc(s.email)}" data-act="signin-email">
-        <button class="btn btn-primary" data-act="signin-request" ${s.busy?'disabled style=opacity:.6':''}>${s.busy?'Sending…':'Email me a sign-in code'}</button>
+        <button class="btn btn-ghost" data-act="signin-request" ${s.busy?'disabled style=opacity:.6':''}>${s.busy?'Sending…':'Email me a sign-in code'}</button>
       `:`
         ${s.devCode?`<div class="note gold"><span class="nico">🔑</span><div class="ntxt"><b>Dev mode</b> (no mailer configured): your code is <b style="font-size:16px">${esc(s.devCode)}</b></div></div>`:`<p class="muted">We sent a 6-digit code to <b>${esc(s.email)}</b>.</p>`}
         <input type="text" inputmode="numeric" placeholder="6-digit code" value="${esc(s.code)}" data-act="signin-code">
         <button class="btn btn-primary" data-act="signin-verify" ${s.busy?'disabled style=opacity:.6':''}>${s.busy?'Verifying…':'Verify &amp; sign in'}</button>
         <button class="btn btn-ghost btn-sm" data-act="signin-back">Use a different email</button>
       `}
-    </div>
-    <div class="note ink mt"><span class="nico">🔒</span><div class="ntxt"><b>Offline-first:</b> you don't need an account to use Vouch. Signing in only enables cloud backup &amp; restore across devices.</div></div>
+    </div>`:''}
+    <div class="note ink mt"><span class="nico">🔒</span><div class="ntxt"><b>No account needed to start.</b> Creating a record takes two answers — <a class="plain" style="color:#7fe3c0" data-act="goto" data-h="#/onboard">start one here</a>.</div></div>
+  </div>`;
+}
+
+/* ---------- contact (goes to the operator's inbox; no email address needed on either side) ---------- */
+let contact={ msg:"", reply:"", busy:false, done:null };
+function vContact(){
+  const c=contact;
+  app.innerHTML = topbar()+`<div class="shell fade">
+    <div style="padding:18px 2px"><h1 class="serif" style="font-size:26px">Contact Vouch</h1>
+      <p class="lead mt-s">A question, a problem, or something that looks wrong — it goes to the person who runs Vouch.</p></div>
+    ${c.done?`<div class="card pad-lg center stack-sm"><div class="confetti">📬</div><h2 class="serif">Message received</h2>
+        <p class="muted">Reference #${esc(String(c.done))}. ${c.reply?'We will reply to the contact you gave.':'You did not leave a contact, so we cannot reply — but it will be read.'}</p>
+        <button class="btn btn-ghost mt" data-act="home">Done</button></div>`
+    :`<div class="card pad stack">
+      <div class="field"><label class="lbl" for="ct-msg">Your message</label><textarea id="ct-msg" rows="5" maxlength="2000" placeholder="What happened, or what do you need?">${esc(c.msg)}</textarea></div>
+      <div class="field"><label class="lbl" for="ct-reply">Email or phone, if you want a reply (optional)</label><input type="text" id="ct-reply" value="${esc(c.reply)}" autocomplete="email"></div>
+      <button class="btn btn-primary" data-act="contact-send" ${c.busy?'disabled':''}>${c.busy?'Sending…':'Send'}</button>
+      <p class="muted" style="font-size:12px">To withdraw or report a specific entry, use <a class="plain" data-act="goto" data-h="#/correct/">Report or withdraw</a> — it is faster. Do not put passwords or recovery keys in a message.</p>
+    </div>`}
   </div>`;
 }
 function renderSignin(){ vSignin(); }
@@ -1413,9 +1527,15 @@ function route(){
   const h=location.hash||"#/";
   const parts=h.replace(/^#\//,"").split("/");
   window.scrollTo(0,0);
-  clearCarousels();
-  if(h==="#/"||h===""||parts[0]===""){ vLanding(); }
-  else if(parts[0]==="worker"){ if(parts[1]) store.setCurrent(parts[1]); vWorker(); }
+  clearCarousels(); stopLive();
+  const cur=store.current(), own=mine();
+  if(cur && !cur.demo) _lastOwn=cur.handle;
+  // looking at a sample profile must not leave the phone "being" that sample afterwards
+  if(own && (!cur || cur.demo) && !(parts[0]==="worker"&&parts[1])) store.setCurrent(own.handle);
+  if(h==="#/"||h===""||parts[0]===""){ if(own) vWorker(); else vLanding(); }
+  else if(parts[0]==="about"){ vLanding(); }
+  else if(parts[0]==="contact"){ vContact(); }
+  else if(parts[0]==="worker"){ if(parts[1] && store.worker(parts[1])) store.setCurrent(parts[1]); vWorker(); }
   else if(parts[0]==="onboard"){ vOnboard(); }
   else if(parts[0]==="share"){ vShare(); }
   else if(parts[0]==="f"){ startFlow(parts[1]); }
@@ -1447,8 +1567,8 @@ document.addEventListener("click",e=>{
     case "home": go("#/"); break;
     case "goto": go(t.dataset.h); break;
     case "enter-worker": go("#/onboard"); break;
-    case "ob-toggle": onboard[t.dataset.k]=!onboard[t.dataset.k]; vOnboard(); break;
-    case "ob-geo": toast("Getting location…"); getGeo().then(g=>{ if(g){ onboard.venueLat=g.lat; onboard.venueLng=g.lng; toast("Workplace location saved ✓"); } else toast("Couldn't get your location"); vOnboard(); }); break;
+    case "ob-toggle": onboard[t.dataset.k]=!onboard[t.dataset.k]; onboard.more=true; vOnboard(); break;
+    case "ob-geo": onboard.more=true; toast("Getting location…"); getGeo().then(g=>{ if(g){ onboard.venueLat=g.lat; onboard.venueLng=g.lng; toast("Workplace location saved ✓"); } else toast("Couldn't get your location"); vOnboard(); }); break;
     case "copy": copy(t.dataset.v); break;
     case "slide": { const c=document.getElementById(t.dataset.t); if(c&&c.children.length){ const w=c.children[0].offsetWidth+12; c.scrollTo({left:(+t.dataset.i)*w,behavior:'smooth'}); } break; }
     case "reset": store.reset(); toast("Demo world reset"); go("#/"); break;
@@ -1467,8 +1587,8 @@ document.addEventListener("click",e=>{
         +"&body="+encodeURIComponent(m); toast("Opening your email…"); }
       else nativeShare("My verified customer feedback", m, shareUrl(w.handle)).then(ok=>{ if(ok&&!navigator.share) toast("Message copied — paste it to your manager"); });
       break; }
-    case "next": if(flow.step===0&&!flow.rating){break;} flow.step++; renderFlow(); break;
-    case "back": flow.step=Math.max(0,flow.step-1); renderFlow(); break;
+    case "next": if(flow.step===0&&!flow.rating){break;} flow.step++; renderFlow(); window.scrollTo(0,0); break;
+    case "back": flow.step=Math.max(0,flow.step-1); flow.sendError=""; flow.sentBody=null; renderFlow(); window.scrollTo(0,0); break;
     case "otp-send": { if(!(flow.phone||"").replace(/\D/g,"").length){ toast("Enter your phone number first"); break; }
       if(store.sync.status().online && window.Vouch.api){ flow.otpSent=true; renderFlow();
         window.Vouch.api.otpSend(flow.phone).then(r=>{ if(r&&r.devCode){ flow.otp=r.devCode; toast("Test-server code: "+r.devCode); }
@@ -1484,8 +1604,7 @@ document.addEventListener("click",e=>{
     case "noop": break;
     case "share-location": toast("Getting location…"); getGeo().then(g=>{ if(g&&flow){ flow.lat=g.lat; flow.lng=g.lng; toast("Location shared"); } else toast("Couldn't get your location"); if(flow) renderFlow(); }); break;
     case "more-chips": flow.moreChips=true; renderFlow(); break;
-    case "publish": { const btn=t; btn.disabled=true; const w=store.current(); toast("Publishing…");
-      store.sync.publish(w&&w.handle).then(ok=>{ toast(ok?"Published — customers can now vouch for you ✓":(store.sync.status().lastError||"Couldn't reach the server — your record stays on this device")); route(); }); break; }
+    case "publish": { const w=store.current(); if(w) publishNow(w.handle); break; }
     case "correct-submit": {
       const g=id=>(($("#"+id)||{}).value||"").trim();
       correct.id=g("cr-id"); correct.reason=g("cr-reason")||"other"; correct.code=g("cr-code"); correct.note=g("cr-note"); correct.contact=g("cr-contact");
@@ -1513,6 +1632,7 @@ document.addEventListener("click",e=>{
     case "submit": submitFeedback(); break;
     // capture, export, settings, attestation
     case "request-vouch": { const w=store.current();
+      if(!isLive(w)){ toast("Publish first — then your link works"); go("#/share"); break; }
       nativeShare("Vouch for "+w.name.split(" ")[0],
         `Hi! If I looked after you well, would you take 30 seconds to vouch for me? It goes on MY record (not the company's) and stays with me across jobs:`,
         flowUrl(w.handle)).then(ok=>{ if(ok&&!navigator.share) toast("Vouch link copied — text it to your customer"); });
@@ -1525,8 +1645,8 @@ document.addEventListener("click",e=>{
       if(!email.includes("@")){ toast("Enter a work email so we can reach you"); break; }
       const lead={ business:g("pl-biz"), contactName:g("pl-name"), email,
         locations:parseInt(g("pl-loc"),10)||1, role:g("pl-role"), note:"from Vouch for Business" };
-      const done=()=>{ toast("Thanks — we'll be in touch within a day ✓");
-        const c=document.getElementById("pilot"); if(c) c.innerHTML='<div class="center stack-sm"><div class="confetti">📬</div><h3>Request received.</h3><p class="muted">We\'ll reach out to '+esc(email)+' within a day. Thank you for backing worker-owned recognition.</p></div>'; };
+      const done=()=>{ toast("Thanks — request received ✓");
+        const c=document.getElementById("pilot"); if(c) c.innerHTML='<div class="center stack-sm"><div class="confetti">📬</div><h3>Request received.</h3><p class="muted">We\'ll reach out to '+esc(email)+'. Thank you for backing worker-owned recognition.</p></div>'; };
       if(store.sync.status().online && window.Vouch.api){
         window.Vouch.api.pilotRequest(lead).then(r=>{ if(r&&r.ok) done();
           else toast("Couldn't send your request — please try again in a moment"); });
@@ -1555,6 +1675,24 @@ document.addEventListener("click",e=>{
           toast(r.switchedAccount ? "Signed in — this device's records were NOT uploaded to the new account. Publish to move one."
             : (r.migrated&&r.migrated.length) ? "Signed in ✓ — your published record is now recoverable with this email"
             : "Signed in ✓ — publish to back your record up"); signin={step:0,email:"",code:"",devCode:"",busy:false}; go("#/settings"); } else { toast("Invalid or expired code"); renderSignin(); } }); break; }
+    case "rk-make": { t.disabled=true; t.textContent="Making your key…";
+      store.auth.recoveryKey().then(r=>{ if(r&&r.ok&&r.key){ rkShown=r.key; } else toast(r&&r.status===429?"Too many tries — wait a bit":"Couldn't make a key — publish your record first, then try again"); vSettings();
+        const el=document.getElementById("rk-card"); if(el&&rkShown) el.scrollIntoView({block:"center"}); }); break; }
+    case "rk-share": nativeShare("My Vouch recovery key","Vouch recovery key (keep private — it opens my record): "+rkShown, shareUrl("").replace(/#\/r\/$/,"")+"#/signin"); break;
+    case "rk-done": rkShown=""; toast("Good — keep it somewhere safe"); vSettings(); break;
+    case "rk-open": { const key=((($("#rk-input")||{}).value)||"").trim(); signin.key=key;
+      if(key.replace(/[^a-z0-9]/gi,"").length<20){ toast("Enter the full recovery key"); break; }
+      signin.busy=true; vSignin();
+      store.auth.recover(key).then(r=>{ signin.busy=false;
+        if(r&&r.ok){ signin.key=""; const n=(r.records||[]).length; toast(n?"Record opened ✓ — everything is back":"Signed in ✓ — no published record on this key yet"); go(n?"#/worker":"#/settings"); }
+        else { toast(r&&r.status===401?"That key doesn't match a record — check it and try again":r&&r.status===429?"Too many tries — wait a few minutes":"Vouch didn't answer — try again in a moment"); vSignin(); } }); break; }
+    case "contact-send": { contact.msg=((($("#ct-msg")||{}).value)||"").trim(); contact.reply=((($("#ct-reply")||{}).value)||"").trim();
+      if(contact.msg.length<5){ toast("Write a short message first"); break; }
+      if(!window.Vouch.api){ toast("Needs a connection"); break; }
+      contact.busy=true; vContact();
+      window.Vouch.api.support({message:contact.msg.slice(0,3900), contact:(contact.reply||"").slice(0,190), page:(location.hash||"").slice(0,80)}).then(r=>{ contact.busy=false;
+        if(r&&r.ok){ contact.done=r.ticket; contact.msg=""; } else toast(r&&r.status===429?"Too many messages — try again later":"Couldn't send — try again in a moment");
+        vContact(); }); break; }
     case "signin-back": signin.step=0; signin.code=""; signin.devCode=""; renderSignin(); break;
     case "signout": {
       if(store.auth.anonymous() && !confirmSignout){ confirmSignout=true; vSettings();
@@ -1570,25 +1708,30 @@ document.addEventListener("click",e=>{
     case "push-test": (window.Vouch.api?window.Vouch.api.pushTest():Promise.resolve({ok:false})).then(r=>toast(r&&r.ok?`Test sent (${r.sent} device${r.sent===1?'':'s'})`:"Enable notifications first")); break;
     case "sync-toggle": store.sync.setEnabled(!store.sync.status().enabled); vSettings(); break;
     case "sync-now": toast("Backing up…"); store.sync.backup().then(ok=>{ toast(ok?"Backed up to cloud ✓":"Backup failed — offline"); vSettings(); }); break;
-    case "sync-restore": toast("Restoring…"); store.sync.restore().then(ok=>{ toast(ok?"Restored from cloud ✓":"Nothing to restore / offline"); go("#/worker"); }); break;
+    case "sync-restore": toast("Checking…"); store.sync.restore().then(ok=>{ toast(ok?"Up to date ✓":"Couldn't check — try again in a moment"); go("#/worker"); }); break;
     case "a-rel": aform.relation=t.dataset.r; renderAForm(); break;
     case "a-contact": aform.contactable=!aform.contactable; renderAForm(); break;
     case "a-submit": submitAttestation(); break;
     case "create": {
       const name=($("#ob-name").value||"").trim();
       if(!name){ toast("Please enter your name"); ($("#ob-name")||{}).focus&&$("#ob-name").focus(); break; }
-      const base=name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||("worker-"+Date.now());
-      let handle=base, n=2; while(store.worker(handle)){ handle=base+"-"+(n++); }     // never overwrite an existing record
-      store.addWorker({handle,name,role:($("#ob-role").value||"").trim()||"Service Worker",
-        city:($("#ob-city").value||"").trim()||"",headline:($("#ob-head").value||"").trim(),
+      // the handle is the public code: lowercase letters/digits/hyphens, at most 40 (the server's rule)
+      const slug=name.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,32).replace(/-+$/,"");
+      const base=slug||("worker-"+Date.now().toString(36));
+      // a short random tail keeps two people with the same name from colliding on the server
+      let handle=base+"-"+Math.random().toString(36).slice(2,6); while(store.worker(handle)){ handle=base+"-"+Math.random().toString(36).slice(2,6); }
+      const val=id=>((($("#"+id)||{}).value)||"").trim();
+      store.addWorker({handle,name,role:val("ob-role")||"Service Worker",
+        city:val("ob-city"),headline:val("ob-head"),
         color:"#0f9b6c",createdAt:new Date().toISOString(),
         venueLat:onboard.venueLat, venueLng:onboard.venueLng,
         stealth:onboard.stealth, contactDefault:onboard.contact});
+      _lastOwn=handle;
       confetti();
-      if(onboard.publish){ toast("Record created — publishing…"); store.sync.publish(handle).then(ok=>toast(ok?"Published — customers can now vouch for you ✓":(store.sync.status().lastError||"Saved on this device — couldn't publish; try again from Settings"))); }
-      else toast("Record created — kept on this device (publish anytime in Settings)");
-      onboard={ stealth:true, contact:false, venueLat:null, venueLng:null, publish:false };
-      go("#/worker"); break;
+      onboard={ stealth:true, contact:false, venueLat:null, venueLng:null, more:false };
+      if(t.dataset.pub==="1"){ publishNow(handle); go("#/share"); }
+      else { toast("Record created — kept on this phone (publish anytime)"); go("#/worker"); }
+      break;
     }
   }
 });
@@ -1600,8 +1743,7 @@ document.addEventListener("change",e=>{
     case "rate": if(flow){ flow.rating=+t.value; renderFlow(); } break;
     case "contactable": if(flow){ flow.contactable=on; renderFlow(); } break;
     case "share-business": if(flow){ flow.shareBusiness=on; renderFlow(); } break;
-    case "ob-toggle": onboard[k]=on; vOnboard(); break;
-    case "ob-publish": onboard.publish=on; vOnboard(); break;
+    case "ob-toggle": onboard[k]=on; onboard.more=true; vOnboard(); break;
     case "set-stealth": { const w=store.current(); store.updateWorker(w.handle,{stealth:on}); vSettings(); break; }
     case "set-contact": { const w=store.current(); store.updateWorker(w.handle,{contactDefault:on}); vSettings(); break; }
     case "sync-toggle": store.sync.setEnabled(on); vSettings(); break;

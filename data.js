@@ -260,13 +260,17 @@ const api = ()=> (window.Vouch && window.Vouch.api);
 const signedIn = ()=> !!(api() && api().token());
 // After the worker chooses to publish, an anonymous device token is minted so the record can
 // reach the server (customers can then vouch). Email sign-in stays optional — it adds recovery.
+let tokenP=null;
 async function ensureToken(){
   if(signedIn()) return true;
   if(!api()) return false;
-  const r=await api().authDevice();
-  if(r&&r.ok&&r.token){ api().setToken(r.token); return true; }
-  return false;
+  // SINGLE-FLIGHT: overlapping callers share one request. Two mints meant the record was created
+  // under the first account while the phone kept the second — published, but orphaned.
+  if(!tokenP) tokenP=api().authDevice().then(r=>{ if(r&&r.ok&&r.token){ api().setToken(r.token); return true; } return false; })
+                      .finally(()=>{ tokenP=null; });
+  return tokenP;
 }
+const hasEmail = ()=>{ try{ return !!localStorage.getItem("vouch_email"); }catch(e){ return false; } };
 function scheduleSync(){ if(!SYNC.enabled||!SYNC.online) return; clearTimeout(syncTimer); syncTimer=setTimeout(doSync, 900); }
 // ---- deletion tombstones: a delete is "pending" until the server confirms; never resurrected ----
 function tombstones(){ try{ return JSON.parse(localStorage.getItem("vouch_tombstones")||"[]"); }catch(e){ return []; } }
@@ -307,10 +311,17 @@ async function doSync(only){ if(!SYNC.enabled) return false;
   await flushTombstones();
   const real=realState(only); const want=Object.keys(real.workers);
   if(!want.length) return false;                                  // nothing of ours to publish
-  if(!await ensureToken()) return false; SYNC.busy=true; const r=await api().sync(real); SYNC.busy=false;
+  if(!await ensureToken()) return false; SYNC.busy=true; let r=await api().sync(real);
+  // A device key the server no longer knows (its database was rebuilt, or the key was revoked):
+  // an ANONYMOUS device has nothing to sign back into, so mint a fresh key once and publish again
+  // instead of telling the worker to "publish again" forever.
+  if(r && r.status===401 && !hasEmail()){ api().setToken(""); try{ localStorage.removeItem("vouch_account"); }catch(e){}
+    if(await ensureToken()) r=await api().sync(realState(only)); }
+  SYNC.busy=false;
   if(!(r&&r.ok)){
-    SYNC.lastError = r&&r.status===401 ? "Sign-in expired — publish again to reconnect."
-      : (r&&r.timeout ? "Server slow — will retry." : "Couldn't reach the server — will retry.");
+    SYNC.lastError = r&&r.status===401 ? "Sign-in expired — open your record with your recovery key (Settings)."
+      : r&&r.status===429 ? "Too many tries — wait a minute, it will retry."
+      : "Couldn't reach Vouch yet — it will retry on its own.";
     return false; }
   SYNC.last=Date.now(); SYNC.lastError=null;
   // THIS account deleted these handles: the device must drop its stale copies.
@@ -325,7 +336,15 @@ async function doSync(only){ if(!SYNC.enabled) return false;
   if(accepted){ const me=accountId(); want.forEach(h=>{ if(STATE.workers[h] && !blocked.includes(h)) STATE.workers[h].syncedTo=me||"device"; }); }
   save(STATE);
   return accepted && !blocked.length; }
-async function checkOnline(){ if(!api()){ SYNC.online=false; return false; } const r=await api().health(); SYNC.online=!!(r&&r.ok); if(SYNC.online){ SYNC.health=r; flushTombstones(); if(SYNC.enabled) doSync(); } return SYNC.online; }
+let onlineP=null;
+async function checkOnline(noSync){
+  if(!api()){ SYNC.online=false; return false; }
+  if(!onlineP) onlineP=(async()=>{ SYNC.waking=true;
+      const r=await api().wake();                       // keeps knocking while a sleeping host starts
+      SYNC.waking=false; SYNC.online=!!(r&&r.ok); if(SYNC.online) SYNC.health=r; return SYNC.online; })().finally(()=>{ onlineP=null; });
+  const ok=await onlineP;
+  if(ok){ flushTombstones(); if(SYNC.enabled && !noSync) doSync(); }
+  return ok; }
 // retry pending work as soon as the device is actually back, not only on reload
 if(typeof window!=="undefined" && window.addEventListener){
   window.addEventListener("online", ()=>checkOnline());
@@ -380,13 +399,21 @@ const store = {
       support:(SYNC.health&&SYNC.health.support_contact)||"", moderation:(SYNC.health&&SYNC.health.moderation)||"unknown",
       pendingDeletions: tombstones().length, pendingBlocked: tombstones().filter(t=>t.blocked).length,
       anonymous: signedIn() && !((()=>{ try{ return localStorage.getItem("vouch_email")||""; }catch(e){ return ""; } })()),
+      waking: !!SYNC.waking, otpLive: !!(SYNC.health&&SYNC.health.otp_live), ocrLive: !!(SYNC.health&&SYNC.health.ocr_live),
+      emailLive: !!(SYNC.health&&SYNC.health.email_live),
+      recoveryKey: (()=>{ try{ return localStorage.getItem("vouch_rk")==="1"; }catch(e){ return false; } })(),
       base: api()?api().base():"", signedIn:signedIn(),
       email:(()=>{ try{ return localStorage.getItem("vouch_email")||""; }catch(e){ return ""; } })() }; },
     setEnabled(b){ SYNC.enabled=!!b; try{ localStorage.setItem("vouch_sync", b?"1":"0"); }catch(e){} if(b) checkOnline(); },
     async refresh(){ return checkOnline(); },
     async backup(){ const ok=await doSync(); return ok; },
     // PUBLISH = the explicit consent step. Turns cloud sync on and pushes now.
-    async publish(only){ SYNC.enabled=true; try{ localStorage.setItem("vouch_sync","1"); }catch(e){} if(!SYNC.online) await checkOnline(); return await doSync(only); },
+    // The tap IS the consent, so auto-sync stays on even if this attempt fails (it retries when the
+    // device is back). Whether the record is actually LIVE is `worker.syncedTo`, never this flag.
+    async publish(only){ SYNC.enabled=true; try{ localStorage.setItem("vouch_sync","1"); }catch(e){}
+      if(!SYNC.online) await checkOnline(true);
+      return await doSync(only); },
+    live(handle){ const w=STATE.workers[handle]; return !!(w && (w.demo || w.syncedTo)); },
     // Pull the server's copy and MERGE it in (new customer vouches appear; local work is never discarded).
     async pullMerge(){ if(!signedIn()||!api()) return 0; const r=await api().pull(); if(!(r&&r.ok&&Array.isArray(r.workers))) return 0; return mergeServerState(r); },
     async restore(){ if(!signedIn()) return false; const r=await api().pull(); if(r&&r.ok&&Array.isArray(r.workers)){ mergeServerState(r); return true; } return false; },
@@ -409,6 +436,24 @@ const store = {
         // records to it. Publishing is a fresh, explicit choice for the new account.
         if(prev && prev!==(r.email||email)){ SYNC.enabled=false; try{ localStorage.setItem("vouch_sync","0"); }catch(e){} r.switchedAccount=true; }
         else if(SYNC.enabled){ await doSync(); }
+      }
+      return r; },
+    // RECOVERY KEY — the way back to a published record from a new phone, with no email involved.
+    async recoveryKey(){ if(!signedIn()||!api()) return {ok:false}; const r=await api().recoveryKey();
+      if(r&&r.ok&&r.key){ try{ localStorage.setItem("vouch_rk","1"); }catch(e){} } return r; },
+    async recover(key){ if(!api()) return {ok:false,offline:true}; const r=await api().recover(key);
+      if(r&&r.ok&&r.token){
+        api().setToken(r.token);
+        try{ localStorage.setItem("vouch_account", r.email||""); localStorage.setItem("vouch_rk","1");
+             if(r.anonymous) localStorage.removeItem("vouch_email"); else localStorage.setItem("vouch_email", r.email||""); }catch(e){}
+        SYNC.online=true; SYNC.enabled=true; try{ localStorage.setItem("vouch_sync","1"); }catch(e){}
+        (r.migrated||[]).forEach(h=>{ if(STATE.workers[h]) STATE.workers[h].syncedTo=r.email||"device"; });
+        const pulled=await api().pull();
+        if(pulled&&pulled.ok&&Array.isArray(pulled.workers)){ mergeServerState(pulled);
+          const mine=pulled.workers.map(w=>w.handle).filter(h=>STATE.workers[h]);
+          mine.forEach(h=>{ STATE.workers[h].syncedTo=r.email||"device"; });
+          if(mine.length) STATE.session.current=mine[0];
+          save(STATE); r.records=mine; }
       }
       return r; },
     // Signing out revokes this device's key. For an ANONYMOUS device account that key is the ONLY

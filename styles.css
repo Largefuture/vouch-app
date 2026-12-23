@@ -154,7 +154,7 @@ small{font-size:13px}
 .choice{font:inherit;font-size:14px;font-weight:600;padding:11px 14px;border-radius:12px;
   background:var(--card);border:1.5px solid var(--line);cursor:pointer;color:var(--ink-2)}
 .choice.on{border-color:var(--emerald);background:var(--emerald-wash);color:var(--emerald-d)}
-textarea,input[type=text],input[type=tel]{font:inherit;font-size:15px;width:100%;padding:13px 14px;
+textarea,input[type=text],input[type=tel]{font:inherit;font-size:16px;width:100%;padding:13px 14px;
   border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);resize:none}
 textarea:focus,input:focus{outline:none;border-color:var(--emerald)}
 .toggle{display:flex;align-items:center;gap:12px;padding:13px 14px;border:1.5px solid var(--line);
@@ -228,7 +228,7 @@ textarea:focus,input:focus{outline:none;border-color:var(--emerald)}
 .note .ntxt{font-size:13.5px;line-height:1.5}
 
 /* toast */
-.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));max-width:92vw;width:max-content;text-align:center;transform:translateX(-50%) translateY(20px);opacity:0;
   background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;font-size:14px;font-weight:600;
   box-shadow:var(--shadow-lg);z-index:100;transition:.25s;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -389,7 +389,9 @@ input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:.75}
 .sky{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
 .sky b{position:absolute;border-radius:50%;opacity:.55;animation:twinkle 3.2s ease-in-out infinite}
 @keyframes twinkle{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1.25)}}
-#app,.topbar,.tabbar,.toast{position:relative;z-index:1}
+/* only #app needs lifting above the sky: the bars and toasts carry their own position + z-index
+   (listing them here used to un-pin them — toasts and the tab bar scrolled away with the page) */
+#app{position:relative;z-index:1}
 
 /* inline illustrations */
 .illo{display:block;width:100%;height:auto;filter:drop-shadow(0 8px 20px rgba(0,0,0,.45))}
@@ -491,3 +493,15 @@ input:focus-visible,textarea:focus-visible{outline:3px solid var(--emerald);outl
 .qr-real svg{width:170px;height:170px;display:block}
 .qr-real.qr-missing{padding:14px;background:var(--card)}
 .linkcard code{white-space:normal;overflow-wrap:anywhere}
+
+/* launch review 2026-12-23 */
+.waitline{display:block;min-height:20px;font-size:13px;color:var(--muted)}
+.inline-err{background:rgba(214,69,93,.12);border:1px solid rgba(214,69,93,.45);color:#ffb3c0;border-radius:12px;padding:10px 12px;font-size:13.5px;text-align:left}
+details.more{border:1.5px solid var(--line);border-radius:12px;padding:2px 14px;background:var(--card-2)}
+details.more>summary{cursor:pointer;font-weight:700;padding:12px 0;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::after{content:" +";color:var(--muted)}
+details.more[open]>summary::after{content:" –"}
+details.more>.stack{padding:4px 0 14px}
+.keybox{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:clamp(11px,3.5vw,16px);letter-spacing:.02em;white-space:nowrap;overflow-x:auto;text-align:center;
+  padding:14px 10px;border-radius:12px;border:1.5px dashed var(--emerald);background:var(--emerald-wash);color:var(--emerald-d);user-select:all}
