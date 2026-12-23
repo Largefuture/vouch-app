@@ -51,10 +51,9 @@ jobs:
           note=$(printf '%s\n' \
             "**Health check failed** at $(date -u +'%Y-%m-%d %H:%M UTC') — HTTP \`$CODE\`, app status \`$APP\`" \
             '```' "$BODY" '```' \
-            "**Most likely causes** → Render dashboard: (1) the Postgres database expired/was deleted (free DBs die after 30 days) — Blueprints → vouch → Manual Sync recreates it; (2) the service is suspended or crash-looping — open vouch → Logs, or Resume Service." \
-            "Guide: https://claude.ai/code/artifact/cacf6a18-f174-4530-a759-55bfa84fd088")
+            "Open Claude and say: **fix Vouch**. (Most often the free database expired; it is rebuilt and restored from the encrypted backup without losing anything.)")
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$note"
+            gh issue edit "$existing" --body "$note"      # one issue, kept current — not a new email every run
           else
             gh issue create --title "$TITLE" --body "$note" --label uptime 2>/dev/null || gh issue create --title "$TITLE" --body "$note"
           fi
